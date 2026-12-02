@@ -176,9 +176,10 @@ Finally, a new layer with both the Cerrado and Amazon data is created and plotte
 terra::origin(Am24)
 terra::origin(Ce24)
 
-# mosaic
+# mosaic and save
 AmCe24 <- mosaic(Am24,Ce24.rcl, fun="max")
 plot(AmCe24)
+writeRaster(AmCe24, here::here("data","processed","AmCe24.tif"))
 ```
 
 ## Visualization
@@ -189,3 +190,4 @@ The first step is creating and assigning the class names to the mosaic raster, a
 ```{r Plot, fig.width=12, fig.height=8, dpi=300}
 source(here::here("scripts", "Map_plot.R"))
 ```
+

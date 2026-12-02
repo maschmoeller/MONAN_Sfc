@@ -1,0 +1,414 @@
+---
+title: "Refine_TerraClass"
+author: "MarinaRodrigues"
+date: "2026-11-24"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_knit$set(
+  root.dir = "C:/Users/masch/Documents/INPE/MONAN_Sfc/"
+)
+```
+
+## Purpose
+
+Cross IBGE vegetation map with the Amazon-Cerrado mosaic to refine the "Non-forest formation" into Campinarana,
+Cerrado capoeira and transition zones.
+
+
+## Setup
+```{r load}
+
+#load required packages
+library(terra)
+library(here)
+library(sf)
+
+
+#load raster file 
+AmCe24 <- rast(file.path("data/processed/AmCe24.tif"))
+IBGE_veg <- vect(st_read("data/raw/IBGE/vege_area/vege_area.shp"))
+
+#create new raster file for result
+
+AmCe24_rcl <- "data/processed/AmCe24_rcl.tif"
+
+```
+
+
+
+## Define classes and create new
+
+Create new classes based on the IBGE classification to apply to the "Non-forest vegetation" class of the TerraClass mosaic.
+
+```{r classes}
+
+
+## vector attribute table field with the class code
+
+veg_class <- "legenda_1"
+
+## raster class with "non-forest"
+non_forest <- 51
+
+## values for new classes
+new_class <- c( "campinarana" = 29,
+                "contato" = 30,
+                "formacao pioneira" = 31,
+                "savana" = 32,
+                "savana-estepica" = 33,
+                "estepe" = 34)
+```
+
+## inspect files
+
+```{r inspect}
+
+print(AmCe24)
+print(names(IBGE_veg))
+
+print(names(IBGE_veg))
+print(unique(IBGE_veg[[veg_class]]))
+
+# check crs and adjust if needed
+if (!same.crs(AmCe24, IBGE_veg)) {
+  IBGE_veg <- project(IBGE_veg, crs(AmCe24))
+}
+  
+```
+
+## Select classes of interest
+
+The following code standardize class names to facilitate processing and selects only the IBGe classes of interest.
+
+```{r class2}
+# Extract class names
+classes <- as.character(IBGE_veg[[veg_class]][[1]])
+
+# Convert character encoding to UTF-8
+classes <- iconv(
+  classes,
+  from = "",
+  to = "UTF-8",
+  sub = ""
+)
+
+# Standardize class names
+classes <- tolower(trimws(classes))
+
+# Remove parentheses and their contents
+classes <- gsub("\\([^)]*\\)", "", classes)
+
+# Remove accents
+classes <- iconv(
+  classes,
+  from = "UTF-8",
+  to = "ASCII//TRANSLIT",
+  sub = ""
+)
+
+# Remove apostrophes and other unwanted characters
+classes <- gsub("['`´]", "", classes)
+
+# Remove extra spaces
+classes <- gsub("\\s+", " ", classes)
+classes <- trimws(classes)
+
+# Check class names
+print(sort(unique(classes)))
+# create new field with the numeric codes assigned to new classes
+IBGE_veg$new_code <- unname(new_class[classes])
+
+# keep only required classes
+IBGE_veg <- IBGE_veg[!is.na(IBGE_veg$new_code), ]
+
+# Check number of polygons by class
+print(table(IBGE_veg$new_code))
+
+```
+
+## Rasterize vectorial classes
+
+Transforms IBGE vectorial classification into a raster for later crossing with the Amazon-Cerrado TerraClass mosaic.
+We use the same crs to ensure pixel alignment.
+
+```{r raster}
+refine <- rasterize(IBGE_veg, AmCe24, field = "new_code", background = NA, touches = FALSE)
+```
+
+## Replace non-forest vegetation class and save result
+
+Use the new IBGE raster to replace the "non-forest vegetation class" when applicable. Save the new raster created as a file.
+
+
+```{r refine}
+AmCe24_2 = ifel((AmCe24 == non_forest) & !is.na(refine), refine, AmCe24)
+
+writeRaster(
+  AmCe24_2,
+  AmCe24_rcl,
+  overwrite = TRUE,
+  datatype = "INT2S",
+  gdal = c("COMPRESS=LZW")
+)
+
+## Check
+
+freq_amce <- freq(AmCe24)
+freq_amce_rcl <- freq(AmCe24_2)
+
+cat("\nValores do raster original:\n")
+print(freq_amce)
+
+cat("\nValores do raster refinado:\n")
+print(freq_amce_rcl)
+```
+
+## Plot comparison
+
+Plot a graph comparing the class distribution of the pixels for the two versions (before and after reclassification).
+
+```{r plot}
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(scales)
+library(patchwork)
+library(gridExtra)
+
+## Prepare tables
+
+freq_amce <- freq_amce %>%
+  select(value, count) %>%
+  mutate(version = "AmCe24")
+
+freq_amce_rcl <- freq_amce_rcl %>%
+  select(value, count) %>%
+  mutate(version = "AmCe24_rcl")
+
+## combine tables
+
+
+freq_compare <- bind_rows(
+  freq_amce,
+  freq_amce_rcl
+)
+
+
+# Ensure classes absent from one of the versions have zero values
+freq_compare <- freq_compare %>%
+  complete(value, version, fill = list(count = 0))
+
+
+## sort classes numerically
+
+freq_compare$value <- factor(
+  freq_compare$value,
+  levels = sort(unique(freq_compare$value))
+)
+
+## create class name object for legend
+
+class_names <- c(
+  "1"  = "Primary Amazon Forest",
+  "2"  = "Secondary Amazon Forest",
+  "9"  = "Silviculture",
+  "10" = "Arboreous pastureland",
+  "11" = "Herbaceous pastureland",
+  "12" = "Perennial agriculture",
+  "13" = "Semi-perennial agriculture",
+  "14" = "Single-cycle temporary agriculture",
+  "15" = "Multi-cycle temporary agriculture",
+  "16" = "Mining",
+  "17" = "Urban",
+  "20" = "Other uses",
+  "21" = "Other built areas",
+  "22" = "Deforestation for the year",
+  "23" = "Water body",
+  "25" = "Unclassified",
+  "26" = "Primary Cerrado Vegetation",
+  "27" = "Secondary Cerrado Vegetation",
+  "28" = "Pasture - generic",
+  "29" = "Campinarana",
+  "30" = "Ecotone",
+  "31" = "Pioneer vegetation",
+  "32" = "Savanna",
+  "33" = "Steppe savanna",
+  "51" = "Other non-forest vegetation"
+)
+
+# make a side table with codes and class names
+class_legend <- data.frame(
+  code = names(class_names),
+  class = unname(class_names)
+)
+
+## plot graph
+
+graph <- ggplot(
+  freq_compare,
+  aes(
+    x = factor(value),
+    y = count,
+    fill = version
+  )
+) +
+
+  geom_col(
+    position = position_dodge(width = 0.8),
+    width = 0.7
+  ) +
+
+  scale_y_continuous(
+    labels = label_number(
+      scale = 1e-9,
+      suffix = " bi",
+      decimal.mark = ","
+    ),
+    expand = expansion(mult = c(0, 0.08))
+  ) +
+
+  scale_fill_manual(
+    values = c(
+      "AmCe24" = "#4472C4",
+      "AmCe24_rcl" = "#ED7D31"
+    ),
+    labels = c(
+      "AmCe24" = "Original",
+      "AmCe24_rcl" = "Refined"
+    )
+  ) +
+
+  labs(
+    title = "Class frequency distribution",
+    subtitle = "Comparison of refined and original version",
+    x = "Class code",
+    y = "Number of pixels (billions)",
+    fill = "Raster version"
+  ) +
+
+  theme_minimal(base_size = 12) +
+
+  theme(
+    plot.title = element_text(
+      face = "bold",
+      size = 14
+    ),
+    plot.subtitle = element_text(size = 11),
+    axis.text.x = element_text(
+      angle = 0,
+      hjust = 0.5
+    ),
+    legend.position = "top",
+    panel.grid.minor = element_blank()
+  )
+
+# table for class-code correspondence
+
+side_table <- tableGrob(
+  class_legend,
+  rows = NULL,
+  theme = ttheme_minimal(
+    base_size = 8,
+    colhead = list(fg_params = list(fontface = "bold"))
+  )
+)
+
+# combine graph and table
+final_graph <- graph +
+  wrap_elements(side_table) +
+  plot_layout(widths = c(3, 1))
+
+
+print(final_graph)
+
+ggsave(
+  "figures/compare_class_frequency.png",
+  final_graph,
+  width = 14,
+  height = 8,
+  dpi = 300
+)
+
+```
+
+Create a new graph looking exclusively at the reclassified Non-forest class.
+
+```{r graph_refine}
+
+# Select only refined classes
+freq_refine <- freq_compare%>%
+  filter(as.numeric(as.character(value)) %in% c(29:33, 51))
+
+graph_refine <- ggplot(
+  freq_refine,
+  aes(
+    x = value,
+    y = count,
+    fill = version
+  )
+) +
+
+  geom_col(
+    position = position_dodge(width = 0.8),
+    width = 0.7
+  ) +
+
+  scale_y_continuous(
+    labels = label_number(
+      scale = 1e-6,
+      suffix = " mi",
+      decimal.mark = ","
+    ),
+    expand = expansion(mult = c(0, 0.1))
+  ) +
+
+  scale_fill_manual(
+    values = c(
+      "AmCe24" = "#4472C4",
+      "AmCe24_rcl" = "#ED7D31"
+    ),
+    labels = c(
+      "AmCe24" = "Original",
+      "AmCe24_rcl" = "Refined"
+    )
+  ) +
+
+  labs(
+    title = "Redistribution of Non-forest formations (Class 51)",
+    subtitle = "Comparison of class frequencies",
+    x = "class code",
+    y = "Number of pixels (milliond)",
+    fill = "Raster version"
+  ) +
+
+  theme_minimal(base_size = 12) +
+
+  theme(
+    plot.title = element_text(face = "bold"),
+    axis.text.x = element_text(angle = 0),
+    legend.position = "top",
+    panel.grid.minor = element_blank()
+  )
+
+print(graph_refine)
+
+ggsave(
+  "figures/redistribution_nonforest.png",
+  plot = graph_refine,
+  width = 9,
+  height = 6,
+  dpi = 300
+)
+
+
+```
+
+
+## conclusion
+
+Most of the non-forest vegetation class from the Amazon-Cerrado TerraClass mosaic refers to either Cerrado (savanna) or Campinarana.
+Upon visual inspection of the maps in QGIS, I identified that most of the remaining Non-Forest in the TerraClass mosaic is classified as either water or dense forest on the IBGE map.
+For a next step, simplification could be done to group the savanna class with Cerrado and simplify the three pasture classes into one.
